@@ -239,6 +239,11 @@ open class PanModalPresentationController: UIPresentationController {
             if presentable.shouldRoundTopCorners {
                 self.addRoundedCorners(to: self.presentedView)
             }
+            
+            // Fix: Ensure container view has correct frame
+            if let contentContainer = self.presentedView.subviews.first(where: { $0.tag == 99999 }) {
+                contentContainer.frame = self.presentedView.bounds
+            }
         })
     }
 
@@ -379,6 +384,13 @@ private extension PanModalPresentationController {
         }
         panContainerView.frame.origin.x = frame.origin.x
         presentedViewController.view.frame = CGRect(origin: .zero, size: adjustedSize)
+        
+        // Fix: Update container view frame after adjusting presented view
+        if let contentContainer = presentedView.subviews.first(where: { $0.tag == 99999 }) {
+            contentContainer.frame = CGRect(x: 0, y: 0, 
+                                           width: presentedView.bounds.width, 
+                                           height: presentedView.bounds.height)
+        }
     }
 
     /**
@@ -410,11 +422,20 @@ private extension PanModalPresentationController {
      */
     func addDragIndicatorView(to view: UIView) {
         view.addSubview(dragIndicatorView)
-        dragIndicatorView.translatesAutoresizingMaskIntoConstraints = false
-        dragIndicatorView.bottomAnchor.constraint(equalTo: view.topAnchor, constant: -Constants.indicatorYOffset).isActive = true
-        dragIndicatorView.centerXAnchor.constraint(equalTo: view.centerXAnchor).isActive = true
-        dragIndicatorView.widthAnchor.constraint(equalToConstant: Constants.dragIndicatorSize.width).isActive = true
-        dragIndicatorView.heightAnchor.constraint(equalToConstant: Constants.dragIndicatorSize.height).isActive = true
+        
+        // Use frame-based positioning for all iOS versions
+        let centerX = view.bounds.width / 2.0
+        let x = centerX - (Constants.dragIndicatorSize.width / 2.0)
+        
+        dragIndicatorView.frame = CGRect(
+            x: x,
+            y: -Constants.indicatorYOffset - Constants.dragIndicatorSize.height,
+            width: Constants.dragIndicatorSize.width,
+            height: Constants.dragIndicatorSize.height
+        )
+        
+        // Ensure the drag indicator stays centered when view resizes
+        dragIndicatorView.autoresizingMask = [.flexibleLeftMargin, .flexibleRightMargin]
     }
 
     /**
@@ -842,25 +863,60 @@ private extension PanModalPresentationController {
      because we render the dragIndicator outside of view bounds
      */
     func addRoundedCorners(to view: UIView) {
-        let radius = presentable?.cornerRadius ?? 0
-        let path = UIBezierPath(roundedRect: view.bounds,
-                                byRoundingCorners: [.topLeft, .topRight],
-                                cornerRadii: CGSize(width: radius, height: radius))
-
-        // Draw around the drag indicator view, if displayed
-        if presentable?.showDragIndicator == true {
-            let indicatorLeftEdgeXPos = view.bounds.width/2.0 - Constants.dragIndicatorSize.width/2.0
-            drawAroundDragIndicator(currentPath: path, indicatorLeftEdgeXPos: indicatorLeftEdgeXPos)
+        let radius = presentable?.cornerRadius ?? 20
+        
+        // Universal solution: Always use container view approach
+        
+        // Apply corner radius to the main view (no clipping)
+        view.layer.cornerRadius = radius
+        view.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+        view.layer.masksToBounds = false
+        view.clipsToBounds = false
+        
+        // Create or find the content container
+        let containerTag = 99999
+        var contentContainer = view.subviews.first(where: { $0.tag == containerTag })
+        
+        if contentContainer == nil {
+            // Create container view that clips the content
+            contentContainer = UIView()
+            contentContainer!.tag = containerTag
+            contentContainer!.backgroundColor = .clear
+            contentContainer!.layer.cornerRadius = radius
+            contentContainer!.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+            contentContainer!.layer.masksToBounds = true
+            contentContainer!.clipsToBounds = true
+            
+            // Get all existing subviews except the drag indicator
+            let existingSubviews = view.subviews.filter { subview in
+                // Don't move the drag indicator - it should stay outside
+                return subview !== dragIndicatorView
+            }
+            
+            // Insert container as first subview
+            view.insertSubview(contentContainer!, at: 0)
+            
+            // Setup container with frame instead of constraints to avoid width issues
+            contentContainer!.frame = view.bounds
+            contentContainer!.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            
+            // Move existing subviews to the container
+            existingSubviews.forEach { subview in
+                subview.removeFromSuperview()
+                contentContainer!.addSubview(subview)
+            }
+        } else {
+            // Update existing container frame
+            contentContainer!.frame = view.bounds
         }
-
-        // Set path as a mask to display optional drag indicator view & rounded corners
-        let mask = CAShapeLayer()
-        mask.path = path.cgPath
-        view.layer.mask = mask
-
-        // Improve performance by rasterizing the layer
-        view.layer.shouldRasterize = true
-        view.layer.rasterizationScale = UIScreen.main.scale
+        
+        // Ensure drag indicator stays on top and outside the container
+        if presentable?.showDragIndicator == true {
+            view.bringSubviewToFront(dragIndicatorView)
+        }
+        
+        // Update container corner radius in case it changed
+        contentContainer?.layer.cornerRadius = radius
     }
 
     /**
